@@ -115,6 +115,7 @@ def start_in_process_worker_thread() -> None:
     import threading
 
     from rq import SimpleWorker
+    from rq.timeouts import TimerDeathPenalty
 
     def _run() -> None:
         worker = SimpleWorker([get_queue()], connection=get_redis())
@@ -123,6 +124,17 @@ def start_in_process_worker_thread() -> None:
         # skipping that step (the parent uvicorn process still handles
         # shutdown signals normally).
         worker._install_signal_handlers = lambda: None
+        # SimpleWorker's default death_penalty_class (UnixSignalDeathPenalty)
+        # enforces job_timeout via SIGALRM, which also only works on the
+        # main thread. On a background thread this raised
+        # "ValueError: signal only works in main thread of the main
+        # interpreter" inside RQ's own perform_job(), before run_ingest_job()
+        # was ever called -- causing every job to fail near-instantly with
+        # no exc_info stored and no application-level log output, since the
+        # failure happened entirely inside RQ internals. TimerDeathPenalty
+        # enforces the same timeout using threading.Timer instead of
+        # signals, which works correctly from any thread.
+        worker.death_penalty_class = TimerDeathPenalty
         worker.work(with_scheduler=False)
 
     thread = threading.Thread(target=_run, name="rq-inprocess-worker", daemon=True)
