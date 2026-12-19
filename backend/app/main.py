@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
@@ -65,6 +66,15 @@ def run_startup_bootstrap() -> None:
 
 app = FastAPI(title="Coastal Bend Member Data Platform", version="1.0.0", lifespan=lifespan)
 app.add_middleware(PrometheusMiddleware)
+# The admin SPA is deployed on a separate origin (split frontend/backend
+# hosts on Render's free tier). All auth is via API keys in headers (no
+# cookies), so allowing all origins doesn't weaken the real auth boundary.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.include_router(health.router)
 app.include_router(members.router)
