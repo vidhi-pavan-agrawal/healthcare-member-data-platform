@@ -43,28 +43,41 @@ def run_ingest_job(tenant_id: str, kind: str, file_name: str) -> dict:
     """The function executed by the RQ worker process. Imports are local to
     avoid pulling DB/engine setup into the API process's import graph at
     module load time more than necessary."""
+    import sys
+    import traceback
+
     from app.db import SessionLocal
     from app.ingest.pipeline import ingest_members_page, ingest_claims_file
 
-    path = resolve_data_file(file_name)
-    with open(path, "r", encoding="utf-8") as fh:
-        content = fh.read()
-
-    db = SessionLocal()
     try:
-        if kind == "members_page":
-            result = ingest_members_page(db, tenant_id, file_name, content)
-        else:
-            result = ingest_claims_file(db, tenant_id, file_name, content)
-        return {
-            "skipped": result.skipped,
-            "run_id": result.run_id,
-            "accepted": result.accepted,
-            "rejected": result.rejected,
-            "total": result.total,
-        }
-    finally:
-        db.close()
+        path = resolve_data_file(file_name)
+        with open(path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+
+        db = SessionLocal()
+        try:
+            if kind == "members_page":
+                result = ingest_members_page(db, tenant_id, file_name, content)
+            else:
+                result = ingest_claims_file(db, tenant_id, file_name, content)
+            return {
+                "skipped": result.skipped,
+                "run_id": result.run_id,
+                "accepted": result.accepted,
+                "rejected": result.rejected,
+                "total": result.total,
+            }
+        finally:
+            db.close()
+    except Exception:
+        # Printed directly to stdout (rather than relying on the structured
+        # logger) so the traceback reliably reaches Render's log stream even
+        # if structlog/logging configuration doesn't propagate exceptions
+        # raised on this background worker thread.
+        print(f"run_ingest_job failed: tenant={tenant_id} kind={kind} file={file_name}", file=sys.stderr, flush=True)
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        raise
 
 
 def enqueue_ingest_job(tenant_id: str, kind: str, file_name: str):
