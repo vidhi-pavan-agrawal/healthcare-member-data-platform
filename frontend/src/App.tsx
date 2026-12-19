@@ -36,6 +36,53 @@ type RejectedRecord = {
   review_status: string;
 };
 
+function StatusBadge({ status }: { status: string }) {
+  const normalized = status.toLowerCase();
+  const variant =
+    normalized === 'completed' || normalized === 'finished' || normalized === 'resolved'
+      ? 'success'
+      : normalized === 'failed' || normalized === 'error'
+        ? 'danger'
+        : normalized === 'open' || normalized === 'pending' || normalized === 'running'
+          ? 'warning'
+          : 'neutral';
+  return (
+    <span className={`badge badge-${variant}`}>
+      <span className="badge-dot" />
+      {status}
+    </span>
+  );
+}
+
+function StatCard({
+  icon,
+  value,
+  label,
+  tone,
+}: {
+  icon: string;
+  value: number;
+  label: string;
+  tone: 'primary' | 'success' | 'danger' | 'warning';
+}) {
+  const toneMap: Record<string, { bg: string; fg: string }> = {
+    primary: { bg: '#eef2ff', fg: '#4f46e5' },
+    success: { bg: '#ecfdf3', fg: '#16a34a' },
+    danger: { bg: '#fef2f2', fg: '#dc2626' },
+    warning: { bg: '#fffbeb', fg: '#d97706' },
+  };
+  const { bg, fg } = toneMap[tone];
+  return (
+    <div className="stat-card">
+      <div className="stat-icon" style={{ background: bg, color: fg }}>
+        {icon}
+      </div>
+      <div className="stat-value">{value.toLocaleString()}</div>
+      <div className="stat-label">{label}</div>
+    </div>
+  );
+}
+
 // Minimal admin/status view: ingest runs, record counts, rejected rows.
 // Deliberately thin — no worklist UI is required by the brief.
 export default function App() {
@@ -45,6 +92,7 @@ export default function App() {
   const [rejected, setRejected] = useState<RejectedRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -60,6 +108,7 @@ export default function App() {
       setSummary(await summaryRes.json());
       setRuns((await runsRes.json()).data ?? []);
       setRejected((await rejectedRes.json()).data ?? []);
+      setLoaded(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -68,93 +117,124 @@ export default function App() {
   }, [adminKey]);
 
   return (
-    <div style={{ fontFamily: 'system-ui, sans-serif', maxWidth: 960, margin: '2rem auto', padding: '0 1rem' }}>
-      <h1>Coastal Bend MDM — Admin</h1>
-      <p style={{ color: '#555' }}>Ingestion runs, golden-record counts, and rejected rows. Read-only.</p>
+    <div>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div>
+            <p className="brand-eyebrow">Coastal Bend ACO</p>
+            <h1 className="brand-title">Member Data Platform — Admin</h1>
+            <p className="brand-subtitle">
+              Live ingestion runs, golden-record counts, and rejected rows across tenants. Read-only.
+            </p>
+          </div>
+          <div className="auth-card">
+            <label htmlFor="admin-key">Admin API key</label>
+            <div className="auth-row">
+              <input
+                id="admin-key"
+                type="password"
+                placeholder="X-Admin-Key"
+                value={adminKey}
+                onChange={(e) => setAdminKey(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && !loading && adminKey && load()}
+              />
+              <button className="btn-primary" onClick={load} disabled={loading || !adminKey}>
+                {loading ? 'Loading…' : 'Load status'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: '1.5rem' }}>
-        <input
-          type="password"
-          placeholder="Admin API key"
-          value={adminKey}
-          onChange={(e) => setAdminKey(e.target.value)}
-          style={{ flex: 1, padding: '0.5rem' }}
-        />
-        <button onClick={load} disabled={loading || !adminKey}>
-          {loading ? 'Loading…' : 'Load status'}
-        </button>
-      </div>
+      <main className="content">
+        {error && <div className="alert">⚠️ {error}</div>}
 
-      {error && <p style={{ color: 'crimson' }}>Error: {error}</p>}
+        {!loaded && !error && (
+          <div className="empty-state">Enter the admin API key above and click “Load status” to view live ingestion data.</div>
+        )}
 
-      {summary && (
-        <section style={{ marginBottom: '2rem' }}>
-          <h2>Summary</h2>
-          <ul>
-            <li>Golden members: {summary.member_count}</li>
-            <li>Claims: {summary.claim_count}</li>
-            <li>Completed ingestion runs: {summary.completed_runs}</li>
-            <li>Failed ingestion runs: {summary.failed_runs}</li>
-            <li>Open rejected rows: {summary.open_rejected_count}</li>
-          </ul>
-        </section>
-      )}
+        {summary && (
+          <section className="stat-grid">
+            <StatCard icon="👥" value={summary.member_count} label="Golden members" tone="primary" />
+            <StatCard icon="🧾" value={summary.claim_count} label="Claims" tone="primary" />
+            <StatCard icon="✅" value={summary.completed_runs} label="Completed runs" tone="success" />
+            <StatCard icon="⛔" value={summary.failed_runs} label="Failed runs" tone="danger" />
+            <StatCard icon="🚩" value={summary.open_rejected_count} label="Open rejected rows" tone="warning" />
+          </section>
+        )}
 
-      {runs.length > 0 && (
-        <section style={{ marginBottom: '2rem' }}>
-          <h2>Ingestion runs</h2>
-          <table width="100%" cellPadding={6} style={{ borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                <th>File</th>
-                <th>Status</th>
-                <th>Accepted</th>
-                <th>Rejected</th>
-                <th>Completed</th>
-              </tr>
-            </thead>
-            <tbody>
-              {runs.map((r) => (
-                <tr key={r.id} style={{ borderBottom: '1px solid #eee' }}>
-                  <td>{r.file_name}</td>
-                  <td>{r.status}</td>
-                  <td>{r.accepted_records}</td>
-                  <td>{r.rejected_records}</td>
-                  <td>{r.completed_at ? new Date(r.completed_at).toLocaleString() : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+        {runs.length > 0 && (
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Ingestion runs</h2>
+              <span className="panel-count">{runs.length} total</span>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Status</th>
+                    <th>Accepted</th>
+                    <th>Rejected</th>
+                    <th>Completed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.map((r) => (
+                    <tr key={r.id}>
+                      <td>{r.file_name}</td>
+                      <td><StatusBadge status={r.status} /></td>
+                      <td className="mono">{r.accepted_records}</td>
+                      <td className="mono">{r.rejected_records}</td>
+                      <td>{r.completed_at ? new Date(r.completed_at).toLocaleString() : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
-      {rejected.length > 0 && (
-        <section>
-          <h2>Rejected records</h2>
-          <table width="100%" cellPadding={6} style={{ borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ textAlign: 'left', borderBottom: '1px solid #ccc' }}>
-                <th>File</th>
-                <th>Record ref</th>
-                <th>Error code</th>
-                <th>Reason</th>
-                <th>Review status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rejected.map((r) => (
-                <tr key={r.id} style={{ borderBottom: '1px solid #eee' }}>
-                  <td>{r.source}</td>
-                  <td>{r.record_ref}</td>
-                  <td>{r.error_code}</td>
-                  <td>{r.reason}</td>
-                  <td>{r.review_status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+        {rejected.length > 0 && (
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Rejected records</h2>
+              <span className="panel-count">{rejected.length} total</span>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Record ref</th>
+                    <th>Error code</th>
+                    <th>Reason</th>
+                    <th>Review status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rejected.map((r) => (
+                    <tr key={r.id}>
+                      <td>{r.source}</td>
+                      <td className="mono">{r.record_ref}</td>
+                      <td><StatusBadge status={r.error_code} /></td>
+                      <td>{r.reason}</td>
+                      <td><StatusBadge status={r.review_status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {loaded && runs.length === 0 && (
+          <div className="empty-state">No ingestion runs recorded yet for this tenant.</div>
+        )}
+
+        <p className="footer-note">Coastal Bend Member Data Platform · tenant-scoped golden records · idempotent ingestion</p>
+      </main>
     </div>
   );
 }
