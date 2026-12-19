@@ -1,0 +1,60 @@
+{
+ "data": [
+  {
+   "member_key": "SYN-M-671940",
+   "code": "FLU",
+   "service_date": "2026-10-26",
+   "received_date": "2026-12-01",
+   "note": "informational"
+  },
+  {
+   "member_key": "SYN-M-914744",
+   "code": "GSD",
+   "service_date": "2026-12-13",
+   "received_date": "2026-12-14",
+   "note": "closes_gap"
+  },
+  {
+   "member_key": "SYN-M-064241",
+   "code": "FLU",
+   "service_date": "2026-11-10",
+   "received_date": "2026-12-02",
+   "note": "informational"
+  },
+  {
+   "member_key": "SYN-M-475818",
+   "code": "GSD",
+   "service_date": "2026-12-11",
+   "received_date": "2026-12-13",
+   "note": "closes_gap"
+  },
+  {
+   "member_key": "SYN-M-552691",
+   "code": "A1C-LAB",
+   "service_date": "2026-10-22",
+   "received_date": "2026-12-01",
+   "note": "informational"
+  },
+  {
+   "member_key": "SYN-M-424887",
+   "code": "AWV",
+   "service_date": "2026-10-31",
+   "received_date": "2026-11-30",
+   "note": "informational"
+  },
+  {
+   "member_key": "SYN-M-892223",
+   "code": "GSD",
+   "service_date": "2026-12-10",
+   "received_date": "2026-12-12",
+   "note": "closes_gap"
+  },
+  {
+   "member_key": "SYN-M-711783",
+   "code": "GSD",
+   "service_date": "2026-12-10",
+   "received_date": "2026-12-11",
+   "note": "closes_gap"
+  }
+ ]
+}
