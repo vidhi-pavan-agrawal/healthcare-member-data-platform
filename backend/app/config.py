@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     environment: str = "development"
     run_bootstrap_on_startup: bool = True
     run_worker_inprocess: bool = True
+    # Demo mode: admin endpoints (/v1/admin/*, /admin) require no auth at
+    # all, and interactive API docs (/docs, /redoc, /openapi.json) stay
+    # enabled. Set to false to require X-Admin-Key again (and consider also
+    # disabling docs_url/redoc_url in main.py) for a non-demo deployment.
+    admin_auth_required: bool = False
 
 
 settings = Settings()

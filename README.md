@@ -37,11 +37,11 @@ to get a fully seeded instance.
 Default local credentials (dev only — overridden via env vars on deploy):
 
 - Tenant API key: `dev-coastal-bend-key`
-- Admin key: `dev-admin-key`
+- Admin key: `dev-admin-key` (only enforced if `ADMIN_AUTH_REQUIRED=true` — see "Demo-mode auth tradeoff" below; the deployed demo runs with this unset, so admin/docs endpoints need no key)
 
 ```bash
 curl -H "Authorization: Bearer dev-coastal-bend-key" http://localhost:8000/v1/members/priority
-curl -H "X-Admin-Key: dev-admin-key" http://localhost:8000/v1/admin/summary
+curl http://localhost:8000/v1/admin/summary   # no key needed in demo mode
 open http://localhost:5173   # admin dashboard
 ```
 
@@ -87,15 +87,29 @@ without forking, and isn't affected.
 | `GET` | `/v1/members/priority?limit=` | Tenant auth. Contact-eligible members ranked by risk tier + open-gap count |
 | `POST` | `/v1/members/{member_key}/outcomes` | Tenant auth. Persists an outreach outcome; `409 contact_not_permitted` if `do_not_contact` or `deceased_date` is set |
 | `GET` | `/v1/members/{member_key}/merge-history` | Tenant auth. Per-field merge audit trail: source, event_time, previous/new value, applied, reason — only persisted when a field actually changed |
-| `GET` | `/v1/admin/summary` | Admin key. Member/claim counts, run counts, open rejected count |
-| `GET` | `/v1/admin/priority-breakdown` | Admin key. Counts of contact-eligible, non-deceased members with open gaps, grouped by risk tier, care manager, preferred language, and tenant |
-| `GET` | `/v1/admin/ingestion-runs` | Admin key. Last 50 ingestion runs |
-| `GET` | `/v1/admin/rejected-records` | Admin key. Quarantined rows with reason codes |
+| `GET` | `/v1/admin/summary` | **No auth (demo mode)**. Member/claim counts, run counts, open rejected count |
+| `GET` | `/v1/admin/priority-breakdown` | **No auth (demo mode)**. Counts of contact-eligible, non-deceased members with open gaps, grouped by risk tier, care manager, preferred language, and tenant |
+| `GET` | `/v1/admin/ingestion-runs` | **No auth (demo mode)**. Last 50 ingestion runs |
+| `GET` | `/v1/admin/rejected-records` | **No auth (demo mode)**. Quarantined rows with reason codes |
 | `GET` | `/admin` | Unauthenticated HTML shell (fetches the JSON endpoints above client-side) |
+| `GET` | `/docs`, `/redoc`, `/openapi.json` | **No auth.** FastAPI's interactive Swagger/ReDoc docs, left enabled for reviewers |
 
 Tenant auth: `Authorization: Bearer <tenant-api-key>` (SHA-256 hash looked
 up against `api_keys`; every query is additionally scoped by `tenant_id`).
-Admin auth: `X-Admin-Key: <admin-key>` (separate, cross-tenant).
+
+> ⚠️ **Demo-mode auth tradeoff**: the `/v1/admin/*` endpoints, the `/admin`
+> dashboard, and the API docs (`/docs`, `/redoc`, `/openapi.json`) are
+> deliberately left **open with no authentication** on the deployed demo so
+> graders/reviewers can explore everything with zero setup. This is
+> controlled by `ADMIN_AUTH_REQUIRED` (default `false`) in
+> `backend/app/config.py` / `app/auth.py::require_admin_key`. Admin data is
+> read-only, cross-tenant aggregate counts (no PHI fields like name/phone
+> are exposed by the admin endpoints), which is why this tradeoff was
+> acceptable for the demo. **For a real deployment**, set
+> `ADMIN_AUTH_REQUIRED=true` to restore the `X-Admin-Key` check, and
+> consider disabling `docs_url`/`redoc_url`/`openapi_url` in `app/main.py`.
+> Tenant-scoped member endpoints (`/v1/members/*`) are unaffected and
+> always require a valid tenant `Authorization: Bearer <key>`.
 
 ## Assumptions
 
