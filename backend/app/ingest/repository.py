@@ -19,6 +19,7 @@ from app.models import (
     RejectedRecord,
     Claim,
     CareGapStatus,
+    MergeAuditEvent,
 )
 
 
@@ -205,6 +206,35 @@ def insert_rejected_record(
             raw=raw if isinstance(raw, (dict, list)) else None,
         )
     )
+
+
+def insert_merge_audit_events(
+    db: Session,
+    tenant_id: uuid.UUID,
+    member_key: str,
+    ingestion_run_id: Optional[uuid.UUID],
+    events: list[dict[str, Any]],
+) -> None:
+    """Persists only the subset of merge decisions that actually changed a
+    field's value -- idempotent re-ingestion of identical data should not
+    grow this table on every replay."""
+    for e in events:
+        if e["previous_value"] == e["new_value"]:
+            continue
+        db.add(
+            MergeAuditEvent(
+                tenant_id=tenant_id,
+                member_key=member_key,
+                ingestion_run_id=ingestion_run_id,
+                source=e["source"],
+                field_name=e["field_name"],
+                event_time=e["event_time"],
+                previous_value=e["previous_value"],
+                new_value=e["new_value"],
+                applied=e["applied"],
+                reason=e["reason"],
+            )
+        )
 
 
 def upsert_claim(db: Session, tenant_id: uuid.UUID, claim, run_id: uuid.UUID) -> Optional[uuid.UUID]:

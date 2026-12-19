@@ -78,3 +78,30 @@ def test_missing_timestamp_cannot_overwrite_timestamped_value():
     # timestamped incoming value (missing timestamp cannot *beat* one, but an
     # existing field with no timestamp at all is not itself protected).
     assert merged.fields["care_manager"] == "Incoming"
+
+
+def test_initial_snapshot_audit_events_are_all_applied():
+    golden = merge_member_snapshot(None, _record(), "lumenfield", "2026-01-01")
+    assert len(golden.audit_events) > 0
+    assert all(e["applied"] and e["reason"] == "initial_golden_record" for e in golden.audit_events)
+    assert all(e["previous_value"] is None for e in golden.audit_events)
+
+
+def test_newer_event_time_audit_event_reason():
+    golden = merge_member_snapshot(None, _record(), "lumenfield", "2026-01-01")
+    newer = merge_member_snapshot(golden, _record(care_manager="B."), "lumenfield", "2026-02-01")
+    event = next(e for e in newer.audit_events if e["field_name"] == "care_manager")
+    assert event["applied"] is True
+    assert event["reason"] == "newer_event_time"
+    assert event["previous_value"] == "A."
+    assert event["new_value"] == "B."
+
+
+def test_stale_event_time_audit_event_not_applied():
+    golden = merge_member_snapshot(None, _record(care_manager="Newer"), "lumenfield", "2026-02-01")
+    older = merge_member_snapshot(golden, _record(care_manager="Older"), "lumenfield", "2026-01-01")
+    event = next(e for e in older.audit_events if e["field_name"] == "care_manager")
+    assert event["applied"] is False
+    assert event["reason"] == "kept_existing_newer_or_equal_event_time"
+    assert event["previous_value"] == "Newer"
+    assert event["new_value"] == "Older"

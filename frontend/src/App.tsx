@@ -36,6 +36,16 @@ type RejectedRecord = {
   review_status: string;
 };
 
+type CategoryCount = { category: string; count: number };
+
+type PriorityBreakdown = {
+  total_priority_members: number;
+  by_risk_tier: CategoryCount[];
+  by_care_manager: CategoryCount[];
+  by_preferred_language: CategoryCount[];
+  by_tenant: CategoryCount[];
+};
+
 function StatusBadge({ status }: { status: string }) {
   const normalized = status.toLowerCase();
   const variant =
@@ -83,6 +93,36 @@ function StatCard({
   );
 }
 
+function BreakdownPanel({ title, rows, emptyLabel }: { title: string; rows: CategoryCount[]; emptyLabel: string }) {
+  if (rows.length === 0) {
+    return (
+      <div className="breakdown-card">
+        <h3>{title}</h3>
+        <p className="breakdown-empty">{emptyLabel}</p>
+      </div>
+    );
+  }
+  const max = Math.max(...rows.map((r) => r.count), 1);
+  return (
+    <div className="breakdown-card">
+      <h3>{title}</h3>
+      <ul className="breakdown-list">
+        {rows.map((r) => (
+          <li key={r.category} className="breakdown-row">
+            <span className="breakdown-label" title={r.category}>
+              {r.category || 'unknown'}
+            </span>
+            <span className="breakdown-bar-wrap">
+              <span className="breakdown-bar" style={{ width: `${(r.count / max) * 100}%` }} />
+            </span>
+            <span className="breakdown-count">{r.count.toLocaleString()}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // Minimal admin/status view: ingest runs, record counts, rejected rows.
 // Deliberately thin — no worklist UI is required by the brief.
 export default function App() {
@@ -90,6 +130,7 @@ export default function App() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [runs, setRuns] = useState<IngestionRun[]>([]);
   const [rejected, setRejected] = useState<RejectedRecord[]>([]);
+  const [breakdown, setBreakdown] = useState<PriorityBreakdown | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -99,15 +140,17 @@ export default function App() {
     setError(null);
     try {
       const headers = { 'X-Admin-Key': adminKey };
-      const [summaryRes, runsRes, rejectedRes] = await Promise.all([
+      const [summaryRes, runsRes, rejectedRes, breakdownRes] = await Promise.all([
         fetch(`${API_BASE}/v1/admin/summary`, { headers }),
         fetch(`${API_BASE}/v1/admin/ingestion-runs`, { headers }),
         fetch(`${API_BASE}/v1/admin/rejected-records`, { headers }),
+        fetch(`${API_BASE}/v1/admin/priority-breakdown`, { headers }),
       ]);
       if (!summaryRes.ok) throw new Error(`summary: ${summaryRes.status}`);
       setSummary(await summaryRes.json());
       setRuns((await runsRes.json()).data ?? []);
       setRejected((await rejectedRes.json()).data ?? []);
+      if (breakdownRes.ok) setBreakdown(await breakdownRes.json());
       setLoaded(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -160,6 +203,37 @@ export default function App() {
             <StatCard icon="✅" value={summary.completed_runs} label="Completed runs" tone="success" />
             <StatCard icon="⛔" value={summary.failed_runs} label="Failed runs" tone="danger" />
             <StatCard icon="🚩" value={summary.open_rejected_count} label="Open rejected rows" tone="warning" />
+          </section>
+        )}
+
+        {breakdown && (
+          <section className="panel">
+            <div className="panel-header">
+              <h2>Priority outreach breakdown</h2>
+              <span className="panel-count">{breakdown.total_priority_members.toLocaleString()} members need priority outreach</span>
+            </div>
+            <div className="breakdown-grid">
+              <BreakdownPanel
+                title="By risk tier"
+                rows={breakdown.by_risk_tier}
+                emptyLabel="No priority members found."
+              />
+              <BreakdownPanel
+                title="By care manager"
+                rows={breakdown.by_care_manager}
+                emptyLabel="No priority members found."
+              />
+              <BreakdownPanel
+                title="By preferred language"
+                rows={breakdown.by_preferred_language}
+                emptyLabel="No priority members found."
+              />
+              <BreakdownPanel
+                title="By tenant"
+                rows={breakdown.by_tenant}
+                emptyLabel="No priority members found."
+              />
+            </div>
           </section>
         )}
 

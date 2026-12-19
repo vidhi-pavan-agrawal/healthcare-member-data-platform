@@ -93,6 +93,7 @@ def ingest_members_page(db: Session, tenant_id, file_name: str, file_content: st
                 existing_golden = repo.get_golden_member(db, tenant_id, record.member_key)
                 merged = merge_member_snapshot(existing_golden, record, source, snapshot_date)
                 repo.upsert_golden_member(db, tenant_id, record.member_key, merged)
+                repo.insert_merge_audit_events(db, tenant_id, record.member_key, run_id, merged.audit_events)
                 chunk_accepted += 1
             repo.update_ingestion_progress(db, run_id, chunk_index, len(chunk), chunk_accepted, chunk_rejected)
             db.commit()

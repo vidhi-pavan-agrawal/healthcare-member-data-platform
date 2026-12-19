@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, date
+from typing import Any
 
 from sqlalchemy import (
     String,
@@ -210,4 +211,34 @@ class RejectedRecord(Base):
     __table_args__ = (
         CheckConstraint("review_status IN ('open','reviewed','ignored')", name="ck_rejected_records_review_status"),
         Index("idx_rejected_records_tenant", "tenant_id", "created_at"),
+    )
+
+
+class MergeAuditEvent(Base):
+    """Immutable log of per-field golden-record merge decisions: what value
+    was proposed, from which source/event_time, whether it was applied, and
+    why (or why not). Only written when the proposed value actually differs
+    from what's already on the golden record, so idempotent re-ingestion of
+    unchanged data does not pile up duplicate rows (see
+    repository.insert_merge_audit_events)."""
+
+    __tablename__ = "merge_audit_events"
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    member_key: Mapped[str] = mapped_column(String, nullable=False)
+    ingestion_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("ingestion_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    field_name: Mapped[str] = mapped_column(String, nullable=False)
+    event_time: Mapped[str | None] = mapped_column(String, nullable=True)
+    previous_value: Mapped[Any] = mapped_column(JSONB, nullable=True)
+    new_value: Mapped[Any] = mapped_column(JSONB, nullable=True)
+    applied: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_merge_audit_tenant_member", "tenant_id", "member_key", "created_at"),
+        Index("idx_merge_audit_run", "ingestion_run_id"),
     )

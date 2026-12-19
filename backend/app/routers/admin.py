@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse
+import sqlalchemy as sa
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
@@ -33,6 +34,51 @@ def admin_summary(db: Session = Depends(get_db)):
         "failed_runs": db.execute(
             select(func.count()).select_from(IngestionRun).where(IngestionRun.status == "failed")
         ).scalar_one(),
+    }
+
+
+@router.get("/v1/admin/priority-breakdown", dependencies=[Depends(require_admin_key)])
+def admin_priority_breakdown(db: Session = Depends(get_db)):
+    """Counts of members needing priority outreach (contact-eligible, not
+    deceased, with at least one open care gap -- same rule as
+    GET /members/priority), grouped by category for the admin dashboard."""
+    eligible = (
+        select(Member)
+        .where(
+            Member.do_not_contact.is_(False),
+            Member.deceased_date.is_(None),
+            func.array_length(Member.open_gaps, 1) > 0,
+        )
+        .subquery()
+    )
+
+    def _group_counts(column):
+        key_expr = func.cast(func.coalesce(func.cast(eligible.c[column], sa.String), "unknown"), sa.String)
+        stmt = (
+            select(key_expr.label("key"), func.count().label("count"))
+            .select_from(eligible)
+            .group_by(key_expr)
+            .order_by(func.count().desc())
+        )
+        return [{"category": row.key, "count": row.count} for row in db.execute(stmt)]
+
+    total = db.execute(select(func.count()).select_from(eligible)).scalar_one()
+
+    return {
+        "total_priority_members": total,
+        "by_risk_tier": _group_counts("risk_tier"),
+        "by_care_manager": _group_counts("care_manager"),
+        "by_preferred_language": _group_counts("preferred_language"),
+        "by_tenant": [
+            {"category": row.slug, "count": row.count}
+            for row in db.execute(
+                select(Tenant.slug.label("slug"), func.count().label("count"))
+                .select_from(eligible)
+                .join(Tenant, Tenant.id == eligible.c.tenant_id)
+                .group_by(Tenant.slug)
+                .order_by(func.count().desc())
+            )
+        ],
     }
 
 

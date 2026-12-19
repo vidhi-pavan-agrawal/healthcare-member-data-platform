@@ -84,7 +84,9 @@ without forking, and isn't affected.
 | `GET` | `/v1/members?care_manager=&q=&page=&page_size=` | Tenant auth. Search/list |
 | `GET` | `/v1/members/priority?limit=` | Tenant auth. Contact-eligible members ranked by risk tier + open-gap count |
 | `POST` | `/v1/members/{member_key}/outcomes` | Tenant auth. Persists an outreach outcome; `409 contact_not_permitted` if `do_not_contact` or `deceased_date` is set |
+| `GET` | `/v1/members/{member_key}/merge-history` | Tenant auth. Per-field merge audit trail: source, event_time, previous/new value, applied, reason — only persisted when a field actually changed |
 | `GET` | `/v1/admin/summary` | Admin key. Member/claim counts, run counts, open rejected count |
+| `GET` | `/v1/admin/priority-breakdown` | Admin key. Counts of contact-eligible, non-deceased members with open gaps, grouped by risk tier, care manager, preferred language, and tenant |
 | `GET` | `/v1/admin/ingestion-runs` | Admin key. Last 50 ingestion runs |
 | `GET` | `/v1/admin/rejected-records` | Admin key. Quarantined rows with reason codes |
 | `GET` | `/admin` | Unauthenticated HTML shell (fetches the JSON endpoints above client-side) |
@@ -166,9 +168,12 @@ queued/running returns the existing job instead of enqueuing a duplicate.
 - No dead-letter *re-processing* UI — rejected rows are visible and
   queryable (`/v1/admin/rejected-records`) but there's no retry-after-fix
   workflow.
-- No audit trail of *merges* beyond per-field provenance (`field_provenance`
-  JSONB column records source/event_time per field) — a dedicated
-  merge-event log (stretch goal) wasn't built.
+- ~~No audit trail of *merges* beyond per-field provenance~~ — **built**:
+  `merge_audit_events` logs every per-field merge decision (source,
+  event_time, previous/new value, applied, reason) each time a value
+  actually changes, exposed via `GET /v1/members/{member_key}/merge-history`.
+  No-op decisions (field unchanged) are computed but not persisted, so
+  idempotent re-ingestion doesn't grow the table.
 - No worklist UI (explicitly out of scope per the brief) and no auth beyond
   static hashed API keys (no OAuth/JWT/rotation).
 - No multi-instance/distributed worker coordination — a single worker

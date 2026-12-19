@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_tenant_context, TenantContext
 from app.db import get_db
 from app.logging_conf import get_logger
-from app.models import Member, CareGapStatus, OutreachOutcome
+from app.models import Member, CareGapStatus, OutreachOutcome, MergeAuditEvent
 
 router = APIRouter(prefix="/v1", tags=["members"])
 logger = get_logger("api.members")
@@ -115,6 +115,48 @@ def get_member(member_key: str, tenant: TenantContext = Depends(get_tenant_conte
     ).all()
     derived = [{"code": g.code, "status": g.status, "updated_at": g.updated_at} for g in gaps]
     return _member_response(member, derived_gaps=derived)
+
+
+@router.get("/members/{member_key}/merge-history")
+def get_member_merge_history(
+    member_key: str,
+    limit: int = Query(200, ge=1, le=500),
+    tenant: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+):
+    """Audit trail of golden-record merges for this member: for each field
+    that was actually changed by an ingestion run, which source supplied it,
+    what event_time it carried, and why it won (or lost) against the value
+    already on record. Only rows where the value actually changed are
+    persisted (see repository.insert_merge_audit_events)."""
+    exists = db.execute(
+        select(Member.id).where(Member.tenant_id == tenant.tenant_id, Member.member_key == member_key)
+    ).scalar_one_or_none()
+    if exists is None:
+        raise HTTPException(status_code=404, detail="member_not_found")
+    stmt = (
+        select(MergeAuditEvent)
+        .where(MergeAuditEvent.tenant_id == tenant.tenant_id, MergeAuditEvent.member_key == member_key)
+        .order_by(MergeAuditEvent.created_at.desc())
+        .limit(limit)
+    )
+    rows = db.execute(stmt).scalars().all()
+    return {
+        "data": [
+            {
+                "field_name": r.field_name,
+                "source": r.source,
+                "event_time": r.event_time,
+                "previous_value": r.previous_value,
+                "new_value": r.new_value,
+                "applied": r.applied,
+                "reason": r.reason,
+                "ingestion_run_id": str(r.ingestion_run_id) if r.ingestion_run_id else None,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ]
+    }
 
 
 class OutcomeIn(BaseModel):

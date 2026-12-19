@@ -9,6 +9,11 @@ A field from a new snapshot only replaces the existing golden value if:
 Equal source + equal event time retains the existing value. A single source
 feeds this tenant today; a documented source-priority tiebreak is the
 extension point noted in the README for when a second source is added.
+
+Every per-field decision is also recorded on `GoldenMember.audit_events`
+(what was proposed, from which source, whether it was applied, and why) so
+callers can persist a merge audit trail. This dataclass only reflects the
+decisions made by *this* call -- it is not an accumulated history.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ MERGE_FIELDS = [
 class GoldenMember:
     fields: dict[str, Any]
     provenance: dict[str, dict[str, Optional[str]]] = field(default_factory=dict)
+    audit_events: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _incoming_fields(record: MemberRecord) -> dict[str, Any]:
@@ -74,11 +80,24 @@ def merge_member_snapshot(
 ) -> GoldenMember:
     now = now or datetime.now(timezone.utc).isoformat()
     incoming_fields = _incoming_fields(incoming)
+    audit_events: list[dict[str, Any]] = []
 
     if existing is None:
         provenance = {f: {"source": source, "event_time": event_time, "selected_at": now} for f in MERGE_FIELDS}
+        for f in MERGE_FIELDS:
+            audit_events.append(
+                {
+                    "field_name": f,
+                    "source": source,
+                    "event_time": event_time,
+                    "previous_value": None,
+                    "new_value": incoming_fields[f],
+                    "applied": True,
+                    "reason": "initial_golden_record",
+                }
+            )
         incoming_fields["snapshot_date"] = event_time
-        return GoldenMember(fields=incoming_fields, provenance=provenance)
+        return GoldenMember(fields=incoming_fields, provenance=provenance, audit_events=audit_events)
 
     merged_fields = dict(existing.fields)
     merged_provenance = dict(existing.provenance)
@@ -87,13 +106,39 @@ def merge_member_snapshot(
         current_prov = existing.provenance.get(f) or {}
         current_event_time = current_prov.get("event_time")
         new_is_newer = current_event_time is None or event_time > current_event_time
+        previous_value = existing.fields.get(f)
+        new_value = incoming_fields[f]
         if new_is_newer:
-            merged_fields[f] = incoming_fields[f]
+            merged_fields[f] = new_value
             merged_provenance[f] = {"source": source, "event_time": event_time, "selected_at": now}
+            reason = "existing_value_had_no_event_time" if current_event_time is None else "newer_event_time"
+            audit_events.append(
+                {
+                    "field_name": f,
+                    "source": source,
+                    "event_time": event_time,
+                    "previous_value": previous_value,
+                    "new_value": new_value,
+                    "applied": True,
+                    "reason": reason,
+                }
+            )
+        else:
+            audit_events.append(
+                {
+                    "field_name": f,
+                    "source": source,
+                    "event_time": event_time,
+                    "previous_value": previous_value,
+                    "new_value": new_value,
+                    "applied": False,
+                    "reason": "kept_existing_newer_or_equal_event_time",
+                }
+            )
         # else: existing value wins; older/equal event time cannot overwrite.
 
     existing_snapshot_date = existing.fields.get("snapshot_date") or ""
     if event_time >= existing_snapshot_date:
         merged_fields["snapshot_date"] = event_time
 
-    return GoldenMember(fields=merged_fields, provenance=merged_provenance)
+    return GoldenMember(fields=merged_fields, provenance=merged_provenance, audit_events=audit_events)
