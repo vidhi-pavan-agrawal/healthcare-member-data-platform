@@ -179,6 +179,15 @@ export default function App() {
           </div>
           <div className="auth-card">
             <span className="demo-note">🔓 Demo mode: no admin key required</span>
+            <a
+              className="btn-secondary"
+              href={`${API_BASE}/docs`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="FastAPI interactive API docs (demo only — no auth required)"
+            >
+              API docs ↗
+            </a>
             <button className="btn-primary" onClick={load} disabled={loading}>
               {loading ? 'Loading…' : 'Refresh'}
             </button>
