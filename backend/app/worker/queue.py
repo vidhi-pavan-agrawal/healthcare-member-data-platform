@@ -87,3 +87,30 @@ def enqueue_ingest_job(tenant_id: str, kind: str, file_name: str):
         result_ttl=3600,
         failure_ttl=86400,
     )
+
+
+def start_in_process_worker_thread() -> None:
+    """Runs an RQ SimpleWorker on a background daemon thread inside the API
+    process itself. Used for the free-tier Render deployment, which does not
+    offer a separate background-worker service type. SimpleWorker executes
+    jobs in-process (no fork), which also sidesteps the macOS
+    objc/fork-safety crash seen with the default forking Worker during local
+    dev. A dedicated `python -m app.worker.run_worker` process (used by
+    docker-compose's `worker` service) is preferred whenever a real worker
+    dyno/service is available, since it isolates ingestion crashes from the
+    request-serving process."""
+    import threading
+
+    from rq import SimpleWorker
+
+    def _run() -> None:
+        worker = SimpleWorker([get_queue()], connection=get_redis())
+        # SimpleWorker normally installs SIGINT/SIGTERM handlers, which only
+        # works on the main thread; running on a background thread requires
+        # skipping that step (the parent uvicorn process still handles
+        # shutdown signals normally).
+        worker._install_signal_handlers = lambda: None
+        worker.work(with_scheduler=False)
+
+    thread = threading.Thread(target=_run, name="rq-inprocess-worker", daemon=True)
+    thread.start()

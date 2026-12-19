@@ -52,6 +52,16 @@ def run_startup_bootstrap() -> None:
         # retried via POST /v1/ingest.
         logger.error("startup_bootstrap_failed", exc_info=True)
 
+    if settings.run_worker_inprocess:
+        # Free-tier Render deployments get one web service and no separate
+        # background-worker dyno, so POST /v1/ingest still needs something
+        # to drain the RQ queue. Run it in-thread here; disable with
+        # RUN_WORKER_INPROCESS=false when a dedicated `worker` process/service
+        # (see docker-compose.yml) is available instead.
+        from app.worker.queue import start_in_process_worker_thread
+
+        start_in_process_worker_thread()
+
 
 app = FastAPI(title="Coastal Bend Member Data Platform", version="1.0.0", lifespan=lifespan)
 app.add_middleware(PrometheusMiddleware)

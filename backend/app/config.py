@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     environment: str = "development"
     run_bootstrap_on_startup: bool = True
+    run_worker_inprocess: bool = True
 
 
 settings = Settings()

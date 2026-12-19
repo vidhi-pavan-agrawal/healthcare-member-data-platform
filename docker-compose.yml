@@ -52,6 +52,7 @@ services:
       ADMIN_API_KEY: dev-admin-key
       DEFAULT_TENANT_API_KEY: dev-coastal-bend-key
       DATA_DIR: /data
+      RUN_WORKER_INPROCESS: "false"
     depends_on:
       postgres:
         condition: service_healthy
