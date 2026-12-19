@@ -6,6 +6,19 @@ FastAPI service. Re-ingesting the same files is a no-op (no duplicate rows,
 no double-counted runs). Built in Python 3.12 + FastAPI + PostgreSQL +
 SQLAlchemy/Alembic + Redis/RQ, with a minimal React/TS/Vite admin view.
 
+## Live deployment (Render)
+
+- **API**: https://healthcare-mdm-api-test.onrender.com
+  (`/healthz`, `/readyz`, `/docs`, `/v1/...`)
+- **Admin SPA**: https://healthcare-mdm-admin.onrender.com
+- Data is already ingested on boot (115 members / 8 claims for the
+  `coastal-bend-aco` tenant). Both services are on Render's free tier, so
+  the first request after a period of inactivity may take ~30-60s while the
+  instance spins back up.
+- Demo credentials for the live instance are not published in this README;
+  ask the reviewer/grader for the tenant and admin API keys used for this
+  submission, or run locally with the default dev keys below.
+
 ## Quick start
 
 ```bash
