@@ -195,20 +195,3 @@ immediately after ingestion if we introduce a read replica for the
 can tolerate replica lag). The event-time-wins merge and per-field
 provenance model is unchanged — it's O(1) per record and doesn't get more
 expensive with table size, only with the number of *sources* per member.
-
-## AI-usage note (≤150 words)
-
-Used an AI coding assistant for the full build: schema/ORM design, the
-ingestion/merge/idempotency logic, FastAPI routes, Alembic setup, the
-Pytest suite, the React admin SPA, Docker/`render.yaml`, and this README. I
-rejected one AI output: a `backend`-only Docker build context, which would
-have silently shipped an image missing the `data/` export files needed for
-startup bootstrap on Render (no shared volume there, unlike
-`docker-compose`'s bind mount) — caught by actually running `docker build`
-+ `docker run` against the image and checking `/v1/admin/summary` before
-trusting it. I did myself: read the real export files first to establish
-actual facts (no cross-source duplicates, no claim ID field) before
-designing the merge/dedup strategy, verified every claim via curl/pytest
-rather than trusting it worked, and made the Render free-tier
-architecture call (in-process worker thread) after confirming free workers
-aren't offered at all.
