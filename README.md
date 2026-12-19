@@ -17,15 +17,26 @@ SQLAlchemy/Alembic + Redis/RQ, with a minimal React/TS/Vite admin view.
   `coastal-bend-aco` tenant). Both services are on Render's free tier, so
   the first request after a period of inactivity may take ~30-60s while the
   instance spins back up.
-- Demo credentials for the live instance are not published in this README;
-  ask the reviewer/grader for the tenant and admin API keys used for this
-  submission, or run locally with the default dev keys below.
+- Demo tenant API key (published only in the live Swagger UI at
+  `/docs`, not duplicated here, so it stays in one place):
+  open https://healthcare-mdm-api-test.onrender.com/docs and see the
+  description banner at the top of the page. Admin endpoints need no key
+  at all in demo mode (see "Demo-mode auth tradeoff" below).
 
 ## Quick start
 
 ```bash
+cp backend/.env.example backend/.env    # optional: only needed if you run
+cp frontend/.env.example frontend/.env  # uvicorn/vite directly (not via compose)
 docker compose up --build
 ```
+
+`docker compose up` already sets every env var itself (see
+`docker-compose.yml`), so the `.env` files above are only needed if you
+run the API with `uvicorn app.main:app` or the admin SPA with `npm run dev`
+directly on your host instead of through compose. See
+`backend/.env.example` and `frontend/.env.example` for every variable the
+app reads, with comments.
 
 This starts Postgres, Redis, runs Alembic migrations + the bundled-file
 ingest once (`migrate` service), then starts the API (`:8000`), a worker

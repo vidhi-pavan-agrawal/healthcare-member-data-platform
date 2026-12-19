@@ -64,7 +64,31 @@ def run_startup_bootstrap() -> None:
         start_in_process_worker_thread()
 
 
-app = FastAPI(title="Coastal Bend Member Data Platform", version="1.0.0", lifespan=lifespan)
+DEMO_API_DESCRIPTION = """
+Tenant-scoped member data platform API for the Coastal Bend ACO export.
+
+### 🔑 Demo tenant key (for this evaluation deployment only)
+
+Every `/v1/members*`, `/v1/ingest`, and `/v1/outreach*` request requires an
+`Authorization: Bearer <tenant-api-key>` header. For this demo deployment,
+use:
+
+```
+Authorization: Bearer ftLf76nbrDVYQpHkGNTsuqA8X5CEOLo6
+```
+
+**This key is published here for demo/reviewer convenience only** — it is
+not a secret in any real sense (rotate/remove it before treating this as a
+production deployment). `/v1/admin/*` and this docs page itself require no
+key at all in demo mode (see README "Demo-mode auth tradeoff").
+""".strip()
+
+app = FastAPI(
+    title="Coastal Bend Member Data Platform",
+    version="1.0.0",
+    description=DEMO_API_DESCRIPTION,
+    lifespan=lifespan,
+)
 app.add_middleware(PrometheusMiddleware)
 # The admin SPA is deployed on a separate origin (split frontend/backend
 # hosts on Render's free tier). All auth is via API keys in headers (no
