@@ -200,32 +200,3 @@ queued/running returns the existing job instead of enqueuing a duplicate.
   instance is ephemeral — acceptable for this exercise, called out
   explicitly rather than silently relied upon.
 
-## Architecture note — scaling to 5M records/tenant (≤300 words)
-
-At 5M members/tenant, three things change from this build: ingestion volume,
-query shape, and failure isolation.
-
-**Queue + backpressure.** Today, `POST /v1/ingest` enqueues one RQ job per
-file. At 5M records, each *page* of an export becomes its own job (already
-the pipeline's chunking unit), fanned out across many workers reading from
-a bounded queue. Backpressure comes from two places: (1) RQ/Redis queue
-depth is monitored and `POST /v1/ingest` returns `429` once in-flight +
-queued jobs exceed a configured ceiling, so a slow consumer doesn't let
-unbounded memory build up in Redis; (2) each worker processes chunks (not
-whole files) with its own DB connection from a bounded pool, so a burst of
-jobs degrades to slower throughput rather than exhausting Postgres
-connections. A dead-letter queue holds jobs that fail validation/DB writes
-after N retries, surfaced the same way `rejected_records` is today.
-
-**What Postgres gives up at this scale.** A single `members` table with a
-`(tenant_id, member_key)` unique index comfortably indexes 5M rows per
-tenant, but cross-tenant growth means partitioning by `tenant_id` (or
-moving large tenants to dedicated schemas/instances) to keep autovacuum and
-index bloat manageable, and to bound the blast radius of one tenant's
-ingestion load. We give up: cheap cross-tenant aggregate queries (now need
-fan-out or a read replica/warehouse), and strict read-your-writes
-immediately after ingestion if we introduce a read replica for the
-`/v1/members` search path (lookup-by-key can stay on the primary; search
-can tolerate replica lag). The event-time-wins merge and per-field
-provenance model is unchanged — it's O(1) per record and doesn't get more
-expensive with table size, only with the number of *sources* per member.
