@@ -9,10 +9,14 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+# Build context is the repo root (see docker-compose.yml / render.yaml) so
+# that the bundled Coastal Bend export files in ./data are available for
+# the startup bootstrap ingestion -- they live outside the backend/ tree.
+COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY backend/ .
+COPY data/ /app/data/
 
 EXPOSE 8000
 

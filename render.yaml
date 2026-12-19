@@ -1,0 +1,67 @@
+databases:
+  - name: healthcare-mdm-db
+    plan: free
+    databaseName: healthcare_mdm
+    user: healthcare_mdm
+
+services:
+  # Single web service that also drains the RQ queue in-process (see
+  # app/worker/queue.py), since Render's free tier has no background-worker
+  # service type. On Render's Starter plan or above, set
+  # RUN_WORKER_INPROCESS=false here and un-comment the `worker` service below
+  # to isolate ingestion from request handling.
+  - type: web
+    name: healthcare-mdm-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: healthcare-mdm-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: healthcare-mdm-cache
+          property: connectionString
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: DEFAULT_TENANT_API_KEY
+        generateValue: true
+      - key: DEFAULT_TENANT_SLUG
+        value: coastal-bend-aco
+      - key: DATA_DIR
+        value: /app/data
+      - key: RUN_BOOTSTRAP_ON_STARTUP
+        value: "true"
+      - key: RUN_WORKER_INPROCESS
+        value: "true"
+      - key: ENVIRONMENT
+        value: production
+
+  # Minimal read-only admin SPA (summary, ingestion runs, rejected records).
+  # Calls the API service directly over HTTPS; no server-side proxy needed.
+  - type: web
+    name: healthcare-mdm-admin
+    runtime: docker
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    plan: free
+    dockerCommand: nginx -g "daemon off;"
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://healthcare-mdm-api.onrender.com
+
+  # Free-tier Key Value (Redis-compatible) instance: 25 MB RAM, in-memory
+  # only, data clears on restart/redeploy. Acceptable here because Redis
+  # only ever holds transient RQ queue state -- Postgres is the durable
+  # store, so losing queued jobs just means re-POSTing /v1/ingest.
+  - type: keyvalue
+    name: healthcare-mdm-cache
+    plan: free
+    ipAllowList:
+      - source: 0.0.0.0/0
+        description: allow all (free-tier Key Value, transient queue state only)
