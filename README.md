@@ -1,1 +1,214 @@
-# healthcare-member-data-platform
+# Coastal Bend Member Data Platform
+
+Ingests paginated Coastal Bend ACO member exports and a recent-claims feed
+into tenant-scoped **golden member records**, and serves them via a small
+FastAPI service. Re-ingesting the same files is a no-op (no duplicate rows,
+no double-counted runs). Built in Python 3.12 + FastAPI + PostgreSQL +
+SQLAlchemy/Alembic + Redis/RQ, with a minimal React/TS/Vite admin view.
+
+## Quick start
+
+```bash
+docker compose up --build
+```
+
+This starts Postgres, Redis, runs Alembic migrations + the bundled-file
+ingest once (`migrate` service), then starts the API (`:8000`), a worker
+(background), and the admin SPA (`:5173`). The API itself *also* runs
+migrations + idempotent bootstrap ingestion on every boot (see
+`app/main.py` lifespan), so `docker compose up --build api` alone is enough
+to get a fully seeded instance.
+
+Default local credentials (dev only — overridden via env vars on deploy):
+
+- Tenant API key: `dev-coastal-bend-key`
+- Admin key: `dev-admin-key`
+
+```bash
+curl -H "Authorization: Bearer dev-coastal-bend-key" http://localhost:8000/v1/members/priority
+curl -H "X-Admin-Key: dev-admin-key" http://localhost:8000/v1/admin/summary
+open http://localhost:5173   # admin dashboard
+```
+
+### Running tests
+
+```bash
+cd backend
+./.venv/bin/pip install -r requirements.txt
+docker compose up -d postgres redis   # tests hit a real Postgres
+./.venv/bin/pytest
+```
+
+Tests create/drop a disposable `healthcare_mdm_test` database; they never
+touch the dev database.
+
+### macOS-only dev note
+
+RQ's default `Worker` forks a child process per job, which crashes on macOS
+with `NSCharacterSet ... fork()` errors due to Objective-C runtime
+fork-safety checks in native libraries pulled in by `psycopg`. This is a
+macOS/Python multiprocessing quirk, not an app bug — it does not occur in
+the Linux Docker images used for `docker compose` or Render. Work around it
+locally with:
+
+```bash
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python -m app.worker.run_worker
+```
+
+The in-process worker path (`RUN_WORKER_INPROCESS=true`, used by the single
+Render web service) uses RQ's `SimpleWorker`, which runs jobs in a thread
+without forking, and isn't affected.
+
+## Endpoints
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/healthz` | Liveness, no dependencies checked |
+| `GET` | `/readyz` | Checks DB + Redis connectivity |
+| `GET` | `/metrics` | Prometheus exposition format |
+| `POST` | `/v1/ingest` | Tenant auth. Enqueues the 4 bundled export files via RQ (idempotent: stable job IDs + file-hash short-circuit in the pipeline) |
+| `GET` | `/v1/members/{member_key}` | Tenant auth. Golden record + derived care-gap status (from claims) |
+| `GET` | `/v1/members?care_manager=&q=&page=&page_size=` | Tenant auth. Search/list |
+| `GET` | `/v1/members/priority?limit=` | Tenant auth. Contact-eligible members ranked by risk tier + open-gap count |
+| `POST` | `/v1/members/{member_key}/outcomes` | Tenant auth. Persists an outreach outcome; `409 contact_not_permitted` if `do_not_contact` or `deceased_date` is set |
+| `GET` | `/v1/admin/summary` | Admin key. Member/claim counts, run counts, open rejected count |
+| `GET` | `/v1/admin/ingestion-runs` | Admin key. Last 50 ingestion runs |
+| `GET` | `/v1/admin/rejected-records` | Admin key. Quarantined rows with reason codes |
+| `GET` | `/admin` | Unauthenticated HTML shell (fetches the JSON endpoints above client-side) |
+
+Tenant auth: `Authorization: Bearer <tenant-api-key>` (SHA-256 hash looked
+up against `api_keys`; every query is additionally scoped by `tenant_id`).
+Admin auth: `X-Admin-Key: <admin-key>` (separate, cross-tenant).
+
+## Assumptions
+
+- **Single source per tenant, no cross-source identity resolution.**
+  `members_page_1/2/3.json` contain 115 unique `member_key`s with **zero
+  duplicates across pages** — confirmed by inspection, not assumed. So
+  `member_key` is already the stable per-person identity for this feed;
+  the merge logic still supports multi-snapshot merging (event-time-wins)
+  for when a *second* source is added later, but there's no fuzzy
+  name/DOB/phone matching in scope here.
+- **Claims have no reversal/claim-ID field.** `recent_claims.json` rows are
+  deduplicated on the natural key `(tenant_id, member_key, code,
+  service_date, received_date)`, since that's the only thing that
+  identifies "the same claim" in this feed.
+- **`open_gaps` on the member snapshot is a point-in-time worklist value,
+  not something claims should silently rewrite.** A claim with
+  `note == "closes_gap"` updates a separate `care_gap_status` table (only
+  if that gap code is currently open for the member) rather than mutating
+  the original snapshot — so the audit trail of "what the export said" vs.
+  "what we've derived from claims since" stays intact.
+- **Consent/deceased gating blocks writes, not just reads.**
+  `metadata.json` says `POST /v1/outcomes` isn't implemented upstream and
+  that opted-out/deceased members "must not be contacted." We read that as:
+  don't let the API persist an outcome that implies contact happened for
+  such a member — hence the `409`.
+- **PHI never appears in logs or metrics.** structlog redacts PHI-bearing
+  keys everywhere they appear in a log event; Prometheus labels are
+  method/route-template/status only; the global exception handler returns
+  an opaque `{"error": "internal_error"}` with no body/stack trace.
+
+## Data issues found
+
+- One member (`members_page_2.json`) has an empty-string `phone`.
+- 8 of 115 members have `contact_prefs.do_not_contact: true`; 0 have a
+  `deceased_date` in this particular export (the field and the gating logic
+  are still exercised by tests with a synthetic deceased record).
+- `recent_claims.json` has no claim ID, status, or reversal/void flag —
+  idempotency relies entirely on the natural key above; a true reversal
+  feed would need a real claim ID to handle correctly.
+- 2 synthetic malformed records (used in tests/manual checks) exercise the
+  quarantine path; in the real export, all 115 members and all 8 claims
+  passed validation (0 rejected).
+
+## Idempotency, resumability (crash recovery)
+
+Three layers, so "re-ingest without duplicating" holds even across a crash
+mid-file:
+
+1. **Whole-file hash** (`sha256` of the raw bytes) stored on `ingestion_runs`.
+   A prior *completed* run with the same hash for the same file short-
+   circuits the whole call (`ingest_skipped_already_completed`).
+2. **Chunked transactions with a checkpoint.** Records are processed in
+   chunks of `INGEST_CHUNK_SIZE` (default 25), each chunk committed with an
+   updated `last_chunk_index` on the run row. If the process crashes
+   mid-file, a replay with the same file resumes from the next chunk rather
+   than reprocessing from scratch (and doesn't skip, since the run isn't
+   `completed` yet).
+3. **DB-level unique constraints** on `source_members`, `members`, and
+   `claims` make every individual upsert idempotent even if a chunk is
+   replayed (e.g. the API process is killed after a chunk commits but
+   before the checkpoint write, or a job is redelivered by the queue).
+
+`POST /v1/ingest` additionally uses **stable RQ job IDs**
+(`{tenant}:{kind}:{file}`), so re-triggering ingestion while a job is still
+queued/running returns the existing job instead of enqueuing a duplicate.
+
+## Cut list (given the 140-minute budget)
+
+- No fuzzy/cross-source identity resolution (probabilistic matching,
+  name/DOB/phone blocking) — not needed for this single-source feed, but
+  would be the first thing added for a second data source.
+- No dead-letter *re-processing* UI — rejected rows are visible and
+  queryable (`/v1/admin/rejected-records`) but there's no retry-after-fix
+  workflow.
+- No audit trail of *merges* beyond per-field provenance (`field_provenance`
+  JSONB column records source/event_time per field) — a dedicated
+  merge-event log (stretch goal) wasn't built.
+- No worklist UI (explicitly out of scope per the brief) and no auth beyond
+  static hashed API keys (no OAuth/JWT/rotation).
+- No multi-instance/distributed worker coordination — a single worker
+  (in-process thread or `docker compose`'s `worker` container) is assumed;
+  RQ's at-least-once delivery + idempotent jobs make adding more workers
+  safe, but it hasn't been load-tested.
+- Free-tier Render Postgres expires after 30 days and the free Key Value
+  instance is ephemeral — acceptable for this exercise, called out
+  explicitly rather than silently relied upon.
+
+## Architecture note — scaling to 5M records/tenant (≤300 words)
+
+At 5M members/tenant, three things change from this build: ingestion volume,
+query shape, and failure isolation.
+
+**Queue + backpressure.** Today, `POST /v1/ingest` enqueues one RQ job per
+file. At 5M records, each *page* of an export becomes its own job (already
+the pipeline's chunking unit), fanned out across many workers reading from
+a bounded queue. Backpressure comes from two places: (1) RQ/Redis queue
+depth is monitored and `POST /v1/ingest` returns `429` once in-flight +
+queued jobs exceed a configured ceiling, so a slow consumer doesn't let
+unbounded memory build up in Redis; (2) each worker processes chunks (not
+whole files) with its own DB connection from a bounded pool, so a burst of
+jobs degrades to slower throughput rather than exhausting Postgres
+connections. A dead-letter queue holds jobs that fail validation/DB writes
+after N retries, surfaced the same way `rejected_records` is today.
+
+**What Postgres gives up at this scale.** A single `members` table with a
+`(tenant_id, member_key)` unique index comfortably indexes 5M rows per
+tenant, but cross-tenant growth means partitioning by `tenant_id` (or
+moving large tenants to dedicated schemas/instances) to keep autovacuum and
+index bloat manageable, and to bound the blast radius of one tenant's
+ingestion load. We give up: cheap cross-tenant aggregate queries (now need
+fan-out or a read replica/warehouse), and strict read-your-writes
+immediately after ingestion if we introduce a read replica for the
+`/v1/members` search path (lookup-by-key can stay on the primary; search
+can tolerate replica lag). The event-time-wins merge and per-field
+provenance model is unchanged — it's O(1) per record and doesn't get more
+expensive with table size, only with the number of *sources* per member.
+
+## AI-usage note (≤150 words)
+
+Used an AI coding assistant for the full build: schema/ORM design, the
+ingestion/merge/idempotency logic, FastAPI routes, Alembic setup, the
+Pytest suite, the React admin SPA, Docker/`render.yaml`, and this README. I
+rejected one AI output: a `backend`-only Docker build context, which would
+have silently shipped an image missing the `data/` export files needed for
+startup bootstrap on Render (no shared volume there, unlike
+`docker-compose`'s bind mount) — caught by actually running `docker build`
++ `docker run` against the image and checking `/v1/admin/summary` before
+trusting it. I did myself: read the real export files first to establish
+actual facts (no cross-source duplicates, no claim ID field) before
+designing the merge/dedup strategy, verified every claim via curl/pytest
+rather than trusting it worked, and made the Render free-tier
+architecture call (in-process worker thread) after confirming free workers
+aren't offered at all.
