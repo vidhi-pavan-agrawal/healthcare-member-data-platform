@@ -1,3 +1,5 @@
+<img width="1719" height="1044" alt="Screenshot 2026-12-19 at 5 39 51 PM" src="https://github.com/user-attachments/assets/6dd26523-9978-4fa1-9156-91b2c2d3163e" />
+
 # Coastal Bend Member Data Platform
 
 Ingests paginated Coastal Bend ACO member exports and a recent-claims feed
