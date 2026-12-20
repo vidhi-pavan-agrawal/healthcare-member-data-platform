@@ -38,6 +38,49 @@ type RejectedRecord = {
 
 type CategoryCount = { category: string; count: number };
 
+// Tier B pairs: phone + something else matched, but not confidently enough
+// to auto-merge (e.g. last name differs). An admin decides: merge or reject.
+type MemberGlimpse = {
+  member_key: string;
+  first_name: string;
+  last_name: string;
+};
+
+type DuplicateCandidate = {
+  id: string;
+  tenant_slug: string;
+  tier: string;
+  status: string;
+  matched_fields: Record<string, unknown>;
+  reason: string;
+  created_at: string;
+  member_a: MemberGlimpse;
+  member_b: MemberGlimpse;
+};
+
+// Tier A pairs the system already auto-merged (or an admin confirmed from
+// the list above). "reversed_at" is set once an admin clicks Demerge.
+type IdentityMergeEvent = {
+  id: string;
+  tenant_slug: string;
+  survivor_member_key: string;
+  merged_member_key: string;
+  tier: string;
+  matched_fields: Record<string, unknown>;
+  reason: string;
+  decided_by: string;
+  created_at: string;
+  reversed_at: string | null;
+  reversed_by: string | null;
+};
+
+function matchedFieldsLabel(fields: Record<string, unknown>): string {
+  return Object.entries(fields)
+    .filter(([, v]) => v === true)
+    .map(([k]) => k)
+    .join(', ');
+}
+
 type PriorityBreakdown = {
   total_priority_members: number;
   by_risk_tier: CategoryCount[];
@@ -135,25 +178,33 @@ export default function App() {
   const [runs, setRuns] = useState<IngestionRun[]>([]);
   const [rejected, setRejected] = useState<RejectedRecord[]>([]);
   const [breakdown, setBreakdown] = useState<PriorityBreakdown | null>(null);
+  const [candidates, setCandidates] = useState<DuplicateCandidate[]>([]);
+  const [merges, setMerges] = useState<IdentityMergeEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [summaryRes, runsRes, rejectedRes, breakdownRes] = await Promise.all([
+      const [summaryRes, runsRes, rejectedRes, breakdownRes, candidatesRes, mergesRes] = await Promise.all([
         fetch(`${API_BASE}/v1/admin/summary`),
         fetch(`${API_BASE}/v1/admin/ingestion-runs`),
         fetch(`${API_BASE}/v1/admin/rejected-records`),
         fetch(`${API_BASE}/v1/admin/priority-breakdown`),
+        fetch(`${API_BASE}/v1/admin/duplicate-candidates?status=pending_review`),
+        fetch(`${API_BASE}/v1/admin/identity-merges`),
       ]);
       if (!summaryRes.ok) throw new Error(`summary: ${summaryRes.status}`);
       setSummary(await summaryRes.json());
       setRuns((await runsRes.json()).data ?? []);
       setRejected((await rejectedRes.json()).data ?? []);
       if (breakdownRes.ok) setBreakdown(await breakdownRes.json());
+      if (candidatesRes.ok) setCandidates((await candidatesRes.json()).data ?? []);
+      if (mergesRes.ok) setMerges((await mergesRes.json()).data ?? []);
       setLoaded(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -165,6 +216,43 @@ export default function App() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const runCandidateAction = useCallback(
+    async (id: string, action: 'merge' | 'reject') => {
+      setActionError(null);
+      setBusyId(id);
+      try {
+        const res = await fetch(`${API_BASE}/v1/admin/duplicate-candidates/${id}/${action}`, { method: 'POST' });
+        if (!res.ok) throw new Error(`${action}: ${res.status}`);
+        await load();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load],
+  );
+
+  const runUndo = useCallback(
+    async (eventId: string) => {
+      setActionError(null);
+      setBusyId(eventId);
+      try {
+        const res = await fetch(`${API_BASE}/v1/admin/identity-merges/${eventId}/undo`, { method: 'POST' });
+        if (!res.ok) throw new Error(`undo: ${res.status}`);
+        await load();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load],
+  );
+
+  const activeMerges = merges.filter((m) => !m.reversed_at);
+  const reversedMerges = merges.filter((m) => m.reversed_at);
 
   return (
     <div>
@@ -241,6 +329,124 @@ export default function App() {
             </div>
           </section>
         )}
+
+        {actionError && <div className="alert">⚠️ {actionError}</div>}
+
+        {/* List 1: definitely needs a human decision. The system was not
+            confident enough to auto-merge these (e.g. phone matches but
+            last name doesn't) — see architecture.md "Tier B". */}
+        <section className="panel">
+          <div className="panel-header">
+            <h2>Possible duplicates — needs review</h2>
+            <span className="panel-count">{candidates.length} pending</span>
+          </div>
+          {candidates.length === 0 ? (
+            <div className="empty-state">No pairs are currently awaiting review.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Member A</th>
+                    <th>Member B</th>
+                    <th>Matched on</th>
+                    <th>Found</th>
+                    <th>Decision</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {candidates.map((c) => (
+                    <tr key={c.id}>
+                      <td className="mono">
+                        {c.member_a.member_key}
+                        <br />
+                        <span className="breakdown-label">{c.member_a.first_name} {c.member_a.last_name}</span>
+                      </td>
+                      <td className="mono">
+                        {c.member_b.member_key}
+                        <br />
+                        <span className="breakdown-label">{c.member_b.first_name} {c.member_b.last_name}</span>
+                      </td>
+                      <td>{matchedFieldsLabel(c.matched_fields)}</td>
+                      <td>{new Date(c.created_at).toLocaleString()}</td>
+                      <td>
+                        <button
+                          className="btn-primary"
+                          disabled={busyId === c.id}
+                          onClick={() => runCandidateAction(c.id, 'merge')}
+                        >
+                          Merge — same person
+                        </button>{' '}
+                        <button
+                          className="btn-secondary"
+                          disabled={busyId === c.id}
+                          onClick={() => runCandidateAction(c.id, 'reject')}
+                        >
+                          Reject — different people
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* List 2: what the system already merged (or an admin confirmed
+            from the list above), and why. "Demerge" reverses the identity
+            decision only — it does not roll back copied field values
+            (documented limitation, see architecture.md). */}
+        <section className="panel">
+          <div className="panel-header">
+            <h2>Identity merges — what was merged and why</h2>
+            <span className="panel-count">{activeMerges.length} active · {reversedMerges.length} undone</span>
+          </div>
+          {merges.length === 0 ? (
+            <div className="empty-state">No identity merges recorded yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Kept (survivor)</th>
+                    <th>Merged away</th>
+                    <th>Tier</th>
+                    <th>Reason</th>
+                    <th>Decided by</th>
+                    <th>Status</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {merges.map((m) => (
+                    <tr key={m.id}>
+                      <td className="mono">{m.survivor_member_key}</td>
+                      <td className="mono">{m.merged_member_key}</td>
+                      <td>{m.tier}</td>
+                      <td>{m.reason}</td>
+                      <td>{m.decided_by}</td>
+                      <td>
+                        {m.reversed_at ? (
+                          <StatusBadge status={`undone by ${m.reversed_by ?? 'admin'}`} />
+                        ) : (
+                          <StatusBadge status="merged" />
+                        )}
+                      </td>
+                      <td>
+                        {!m.reversed_at && (
+                          <button className="btn-secondary" disabled={busyId === m.id} onClick={() => runUndo(m.id)}>
+                            Demerge
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
 
         {runs.length > 0 && (
           <section className="panel">

@@ -101,10 +101,16 @@ without forking, and isn't affected.
 | `GET` | `/v1/members/priority?limit=` | Tenant auth. Contact-eligible members ranked by risk tier + open-gap count |
 | `POST` | `/v1/members/{member_key}/outcomes` | Tenant auth. Persists an outreach outcome; `409 contact_not_permitted` if `do_not_contact` or `deceased_date` is set |
 | `GET` | `/v1/members/{member_key}/merge-history` | Tenant auth. Per-field merge audit trail: source, event_time, previous/new value, applied, reason — only persisted when a field actually changed |
-| `GET` | `/v1/admin/summary` | **No auth (demo mode)**. Member/claim counts, run counts, open rejected count |
+| `GET` | `/v1/admin/summary` | **No auth (demo mode)**. Member/claim counts, run counts, open rejected count, merged-member count, pending duplicate-review count |
 | `GET` | `/v1/admin/priority-breakdown` | **No auth (demo mode)**. Counts of contact-eligible, non-deceased members with open gaps, grouped by risk tier, care manager, preferred language, and tenant |
 | `GET` | `/v1/admin/ingestion-runs` | **No auth (demo mode)**. Last 50 ingestion runs |
 | `GET` | `/v1/admin/rejected-records` | **No auth (demo mode)**. Quarantined rows with reason codes |
+| `GET` | `/v1/admin/duplicate-candidates?status=` | **No auth (demo mode)**. Candidate same-human pairs; defaults to `pending_review` (the actionable queue) |
+| `POST` | `/v1/admin/duplicate-candidates/{id}/merge` | **No auth (demo mode)**. Admin confirms a Tier B pair is the same person and merges them |
+| `POST` | `/v1/admin/duplicate-candidates/{id}/reject` | **No auth (demo mode)**. Admin confirms a Tier B pair is *not* the same person |
+| `GET` | `/v1/admin/identity-merges?include_reversed=` | **No auth (demo mode)**. Full audit trail of merges: survivor/merged keys, tier, matched fields, reason, decided-by, and (if demerged) when/by whom |
+| `POST` | `/v1/admin/identity-merges/{event_id}/undo` | **No auth (demo mode)**. "Demerge": reverses a wrong merge decision (see limitation below) |
+| `POST` | `/v1/admin/identity-resolution/run?tenant_slug=` | **No auth (demo mode)**. Retroactive full re-scan for one tenant or all tenants; idempotent |
 | `GET` | `/admin` | Unauthenticated HTML shell (fetches the JSON endpoints above client-side) |
 | `GET` | `/docs`, `/redoc`, `/openapi.json` | **No auth.** FastAPI's interactive Swagger/ReDoc docs, left enabled for reviewers |
 
@@ -127,13 +133,14 @@ up against `api_keys`; every query is additionally scoped by `tenant_id`).
 
 ## Assumptions
 
-- **Single source per tenant, no cross-source identity resolution.**
-  `members_page_1/2/3.json` contain 115 unique `member_key`s with **zero
-  duplicates across pages** — confirmed by inspection, not assumed. So
-  `member_key` is already the stable per-person identity for this feed;
-  the merge logic still supports multi-snapshot merging (event-time-wins)
-  for when a *second* source is added later, but there's no fuzzy
-  name/DOB/phone matching in scope here.
+- **`member_key` is not a reliable one-row-per-human key.** We initially
+  assumed it was (115 unique keys, no duplicates *across pages*), but
+  manual review found real duplicate humans under **different**
+  `member_key`s (e.g. "Cliff"/"Clifford" Castellano — same phone, birth
+  year, sex, last name, only the first name differs via nickname). So the
+  golden-record layer now does a second pass: **identity resolution**
+  (see dedicated section below) collapses those into one golden record per
+  human, on top of the existing per-`member_key` event-time-wins merge.
 - **Claims have no reversal/claim-ID field.** `recent_claims.json` rows are
   deduplicated on the natural key `(tenant_id, member_key, code,
   service_date, received_date)`, since that's the only thing that
@@ -166,6 +173,11 @@ up against `api_keys`; every query is additionally scoped by `tenant_id`).
 - 2 synthetic malformed records (used in tests/manual checks) exercise the
   quarantine path; in the real export, all 115 members and all 8 claims
   passed validation (0 rejected).
+- **3 pairs of `member_key`s are actually the same human** (same phone,
+  birth year, sex, last name — only a nickname/formal-name first-name
+  difference): Cliff/Clifford Castellano, Mike/Michael Montalvo, and
+  Margaret/Peggy Yarbrough. Confirmed by manual side-by-side inspection,
+  not assumed — see "Identity resolution" below for how this is handled.
 
 ## Idempotency, resumability (crash recovery)
 
@@ -190,11 +202,61 @@ mid-file:
 (`{tenant}:{kind}:{file}`), so re-triggering ingestion while a job is still
 queued/running returns the existing job instead of enqueuing a duplicate.
 
+## Identity resolution: one golden record per human
+
+`member_key` turned out not to be a reliable 1:1 human identifier — the
+export contains at least 3 cases of the *same person* appearing under two
+different `member_key`s (nickname used on one page, formal name on
+another). After every ingest, a best-effort pass blocks members by
+**normalized phone number** and classifies each same-phone pair:
+
+- **Tier A (auto-merge)**: phone + birth_year + sex match, and the names
+  are identical or known nickname-equivalents (e.g. Mike/Michael,
+  Cliff/Clifford, Peggy/Margaret). Nickname matching uses the
+  [`nicknames`](https://pypi.org/project/nicknames/) package (a
+  genealogy-derived lookup table) — this relationship **cannot** be
+  derived from regex/substring/phonetic rules, since "Peggy" and
+  "Margaret" share no characters; it's a naming-convention fact, not a
+  spelling one.
+- **Tier B (park for review)**: phone + birth_year match but something
+  else (usually last name) doesn't — e.g. could be a different household
+  member on a shared phone. Written to `duplicate_candidates` with
+  `status=pending_review`; never auto-merged.
+- **Ignored**: phone doesn't match, or the match signal is too weak.
+
+The admin view exposes **two separate lists**, per the "definitely review"
+vs. "already decided" distinction:
+
+1. **Possible duplicates — needs review** (Tier B): an admin clicks
+   **Merge** or **Reject**.
+2. **Identity merges — what was merged and why** (Tier A, auto or
+   admin-confirmed): shows survivor/merged keys, matched fields, and a
+   **Demerge** button per row.
+
+Survivor selection is deterministic (`pick_survivor`): most non-null
+fields wins, then most recent `last_contact_at`, then the smaller
+`member_key` — so re-running the scan never flips which key survives.
+Every decision (auto or admin) writes an immutable `IdentityMergeEvent`
+row (who/what/why), and the whole scan is idempotent: a `duplicate_candidates`
+unique constraint on the pair means re-ingesting or re-running the scan
+never reclassifies an already-decided pair.
+
+**Known false-positive risk**: the phone+birth_year+sex+name rule can be
+fooled by twins, multiple relatives sharing a household phone and
+surname, or a reassigned/recycled phone number — full DOB or a second
+identity anchor (e.g. SSN-last-4) would close this gap; not available in
+this export. This is why ambiguous cases park for review instead of
+auto-merging.
+
+**Demerge limitation**: `POST /v1/admin/identity-merges/{id}/undo`
+reverses the *identity decision* (un-flags the member, marks the pair
+`rejected` so a future rescan won't redo it) but does **not** roll back
+which field values were copied onto the survivor during the merge — that
+history is visible in `/v1/members/{member_key}/merge-history` but isn't
+automatically undone. Documented tradeoff, not a bug.
+
 ## Cut list (given the 140-minute budget)
 
-- No fuzzy/cross-source identity resolution (probabilistic matching,
-  name/DOB/phone blocking) — not needed for this single-source feed, but
-  would be the first thing added for a second data source.
 - No dead-letter *re-processing* UI — rejected rows are visible and
   queryable (`/v1/admin/rejected-records`) but there's no retry-after-fix
   workflow.

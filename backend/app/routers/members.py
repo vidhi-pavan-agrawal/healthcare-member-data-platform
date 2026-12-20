@@ -49,6 +49,31 @@ def _is_contact_eligible(m: Member) -> bool:
     return not m.do_not_contact and not m.deceased_date
 
 
+def _resolve_member(db: Session, tenant_id, member_key: str) -> tuple[Optional[Member], bool]:
+    """Looks up a member_key and follows merged_into_member_key if this key
+    was merged away by identity resolution (see app/ingest/identity.py).
+    Old member_keys are never deleted, so a stale link from before a merge
+    (e.g. a care manager's bookmarked URL) keeps resolving to the current
+    golden record instead of 404ing. Returns (member_or_none, was_redirected)."""
+    member = db.execute(
+        select(Member).where(Member.tenant_id == tenant_id, Member.member_key == member_key)
+    ).scalar_one_or_none()
+    if member is None:
+        return None, False
+    redirected = False
+    hops = 0
+    while member.is_merged and member.merged_into_member_key and hops < 5:
+        next_member = db.execute(
+            select(Member).where(Member.tenant_id == tenant_id, Member.member_key == member.merged_into_member_key)
+        ).scalar_one_or_none()
+        if next_member is None:
+            break
+        member = next_member
+        redirected = True
+        hops += 1
+    return member, redirected
+
+
 @router.get("/members/priority")
 def list_priority_members(
     limit: int = Query(50, ge=1, le=200),
@@ -62,6 +87,7 @@ def list_priority_members(
         select(Member)
         .where(
             Member.tenant_id == tenant.tenant_id,
+            Member.is_merged.is_(False),
             Member.do_not_contact.is_(False),
             Member.deceased_date.is_(None),
             func.array_length(Member.open_gaps, 1) > 0,
@@ -82,7 +108,7 @@ def search_members(
     tenant: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ):
-    conditions = [Member.tenant_id == tenant.tenant_id]
+    conditions = [Member.tenant_id == tenant.tenant_id, Member.is_merged.is_(False)]
     if care_manager:
         conditions.append(Member.care_manager == care_manager)
     if q:
@@ -103,18 +129,23 @@ def search_members(
 
 @router.get("/members/{member_key}")
 def get_member(member_key: str, tenant: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
-    member = db.execute(
-        select(Member).where(Member.tenant_id == tenant.tenant_id, Member.member_key == member_key)
-    ).scalar_one_or_none()
+    member, redirected = _resolve_member(db, tenant.tenant_id, member_key)
     if member is None:
         raise HTTPException(status_code=404, detail="member_not_found")
     gaps = db.execute(
         select(CareGapStatus.code, CareGapStatus.status, CareGapStatus.updated_at).where(
-            CareGapStatus.tenant_id == tenant.tenant_id, CareGapStatus.member_key == member_key
+            CareGapStatus.tenant_id == tenant.tenant_id, CareGapStatus.member_key == member.member_key
         )
     ).all()
     derived = [{"code": g.code, "status": g.status, "updated_at": g.updated_at} for g in gaps]
-    return _member_response(member, derived_gaps=derived)
+    response = _member_response(member, derived_gaps=derived)
+    if redirected:
+        # This member_key was merged into another golden record by identity
+        # resolution (same human, different source member_key). We still
+        # serve the current record rather than 404ing, and say so.
+        response["redirected_from"] = member_key
+        response["note"] = f"{member_key} was merged into {member.member_key} as the same person; showing the current golden record."
+    return response
 
 
 @router.get("/members/{member_key}/merge-history")
@@ -174,9 +205,7 @@ def post_outcome(
     tenant: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ):
-    member = db.execute(
-        select(Member).where(Member.tenant_id == tenant.tenant_id, Member.member_key == member_key)
-    ).scalar_one_or_none()
+    member, redirected = _resolve_member(db, tenant.tenant_id, member_key)
     if member is None:
         raise HTTPException(status_code=404, detail="member_not_found")
     if not _is_contact_eligible(member):
@@ -193,7 +222,7 @@ def post_outcome(
     occurred_at = body.occurred_at or datetime.now(timezone.utc)
     record = OutreachOutcome(
         tenant_id=tenant.tenant_id,
-        member_key=member_key,
+        member_key=member.member_key,
         outcome=body.outcome,
         channel=body.channel,
         note=body.note,
@@ -206,4 +235,7 @@ def post_outcome(
     db.commit()
     db.refresh(record)
     logger.info("outreach_outcome_recorded", tenant_id=str(tenant.tenant_id), outcome_id=str(record.id))
-    return {"id": str(record.id), "occurred_at": record.occurred_at}
+    response = {"id": str(record.id), "occurred_at": record.occurred_at, "member_key": member.member_key}
+    if redirected:
+        response["note"] = f"{member_key} was merged into {member.member_key}; outcome recorded against the current golden record."
+    return response

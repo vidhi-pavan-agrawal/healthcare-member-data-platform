@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.ingest.merge import merge_member_snapshot
+from app.ingest.identity_merge import scan_for_duplicates
 from app.ingest.validation import (
     MembersPage,
     ClaimsFile,
@@ -68,6 +69,7 @@ def ingest_members_page(db: Session, tenant_id, file_name: str, file_content: st
 
     accepted = 0
     rejected = 0
+    touched_member_keys: set[str] = set()
     try:
         for chunk_index, chunk in enumerate(_chunks(data, settings.ingest_chunk_size)):
             chunk_accepted = 0
@@ -94,6 +96,7 @@ def ingest_members_page(db: Session, tenant_id, file_name: str, file_content: st
                 merged = merge_member_snapshot(existing_golden, record, source, snapshot_date)
                 repo.upsert_golden_member(db, tenant_id, record.member_key, merged)
                 repo.insert_merge_audit_events(db, tenant_id, record.member_key, run_id, merged.audit_events)
+                touched_member_keys.add(record.member_key)
                 chunk_accepted += 1
             repo.update_ingestion_progress(db, run_id, chunk_index, len(chunk), chunk_accepted, chunk_rejected)
             db.commit()
@@ -109,6 +112,18 @@ def ingest_members_page(db: Session, tenant_id, file_name: str, file_content: st
         raise
 
     logger.info("ingest_members_page_complete", file_name=file_name, run_id=str(run_id), accepted=accepted, rejected=rejected, total=len(data))
+
+    if touched_member_keys:
+        try:
+            identity_result = scan_for_duplicates(db, tenant_id, touched_member_keys)
+            logger.info("identity_scan_after_ingest", run_id=str(run_id), **identity_result)
+        except Exception:
+            # Identity resolution is best-effort housekeeping, not part of
+            # the ingest's correctness contract -- a failure here must
+            # never fail or roll back an otherwise-successful ingest run.
+            db.rollback()
+            logger.warning("identity_scan_after_ingest_failed", run_id=str(run_id))
+
     return IngestResult(skipped=False, run_id=str(run_id), accepted=accepted, rejected=rejected, total=len(data))
 
 

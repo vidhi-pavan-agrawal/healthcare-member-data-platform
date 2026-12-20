@@ -301,6 +301,73 @@ It does not create another completed run or another set of merge events.
 This does not mean every operation is universally idempotent. In particular,
 posting the same outreach outcome twice currently creates two outcome rows.
 
+## 8b. Two different IDs, same human — how identity resolution works
+
+Here's the surprise this project uncovered: a `member_key` is supposed to
+be "one row per person," but it turned out **not** to be true. Two rows
+in the real export — `SYN-M-148539` ("Cliff" Castellano) and
+`SYN-M-140984` ("Clifford" Castellano) — are the same human, just entered
+twice with a nickname one time and the formal name the other. Same phone
+number, same birth year, same sex, same last name.
+
+**How the computer decides "these two rows are probably the same
+person"** (plain-language version): after every ingest, it groups all
+members by phone number (cleaned of dashes/spaces — a "phone fingerprint").
+Within a group that shares a phone number, it compares pairs:
+
+- If phone **and** birth year **and** sex **and** the first name is either
+  identical or a known nickname of the other (Mike↔Michael, Cliff↔Clifford,
+  Peggy↔Margaret — using a lookup table of real nicknames, since
+  "Peggy" and "Margaret" don't share any letters, so no clever text-matching
+  trick can discover that relationship; it's a naming-history fact, not a
+  spelling one) → **confident enough, merge automatically.**
+- If phone and birth year match but, say, the last name is different
+  (could be two different relatives sharing one household phone) →
+  **not confident enough — park it on an admin's "please look at this"
+  list instead of guessing.**
+- If even the phone doesn't match → ignore, unrelated people.
+
+**Worked example** (an actual pair from this export):
+
+```
+Row A: SYN-M-140984  "Clifford" Castellano  phone (216) 555-0105  born 1963  M
+Row B: SYN-M-148539  "Cliff"    Castellano  phone (216) 555-0105  born 1963  M
+                      ^^^^^ only this differs, and it's a nickname
+```
+
+The system picks one row to be the "survivor" (the one that keeps its
+`member_key` and shows up in search results) using simple, repeatable
+tie-breakers: whichever row has more filled-in fields wins; if that's a
+tie, whichever was contacted more recently; if still tied, the
+alphabetically-smaller ID. It then copies across the best field by field
+(same "newest `event_time` wins" rule as section 6) and flags the loser
+row as merged-away. Every single decision — which two rows, why, which
+fields were compared, who/what decided it — is written to a permanent
+`identity_merge_events` log row, so an admin can always ask "why did
+these two become one?" and get a real answer.
+
+**What if it guessed wrong?** An admin can click "Demerge" on that log
+row. This un-merges the two member_keys (the loser goes back to being its
+own independent record) and marks the pair so the system won't
+immediately re-merge them on the next scan. One honest limitation: demerge
+undoes *the decision*, but it does not un-copy the field values that were
+already copied onto the survivor during the merge — think of it like
+undoing "these two people are the same" but not automatically rewinding
+every edit that followed from that belief.
+
+**What if two things could look the same but aren't?** Twins, a parent
+and child sharing one home phone number, or a phone number that got
+reassigned to a new person years later could all trick this rule into
+thinking two different humans are one. That's exactly why the "not
+fully confident" bucket exists instead of auto-merging everything — a
+human makes the final call on those.
+
+**Why doesn't ingesting the same file twice create double merges?** Same
+idea as section 8: every candidate pair is recorded once (a pair can't be
+recorded twice — the database won't allow it), so re-running the scan (or
+re-ingesting the same file) skips pairs that already have a decision and
+only looks at genuinely new pairs.
+
 ## 9. What if the worker crashes halfway through?
 
 Rows are processed in batches of `INGEST_CHUNK_SIZE`, which defaults to 25.
