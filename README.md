@@ -269,6 +269,8 @@ automatically undone. Documented tradeoff, not a bug.
 
 **Concurrency:** the file is built in its own read-only REPEATABLE READ snapshot with no row locks, so lookups and ingestion continue during an export. Runs store counts and a file checksum only (no PHI).
 
+Decision log: see `LUMENFIELD_DECISIONS.md`.
+
 **Data issue found:** 61 of 109 active members share a phone number with someone else (26 numbers), none with the same surname or birth year, so these look like placeholder or mis-keyed numbers, not households. The shared-number rule therefore removes many people; see the per-reason counts in the manifest.
 
 ## Cut list (given the 140-minute budget)
