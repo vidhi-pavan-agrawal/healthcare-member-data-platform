@@ -5,6 +5,7 @@ fields" guidance from kickoff notes."""
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -38,7 +39,10 @@ class MemberRecord(BaseModel):
     @field_validator("birth_year")
     @classmethod
     def birth_year_plausible(cls, v: int) -> int:
-        if v < 1900 or v > 2100:
+        # Upper bound is "this year" (computed at validation time, not a
+        # hardcoded future year) -- a birth year in the future is never
+        # plausible, regardless of when this code runs.
+        if v < 1900 or v > date.today().year:
             raise ValueError("birth_year out of plausible range")
         return v
 

@@ -8,6 +8,9 @@ FastAPI service. Re-ingesting the same files is a no-op (no duplicate rows,
 no double-counted runs). Built in Python 3.12 + FastAPI + PostgreSQL +
 SQLAlchemy/Alembic + Redis/RQ, with a minimal React/TS/Vite admin view.
 
+For a detailed, plain-language walkthrough of the data flow, merge rules,
+APIs, deployment, and current limitations, see [architecture.md](architecture.md).
+
 ## Live deployment (Render)
 
 - **API**: https://healthcare-mdm-api-test.onrender.com
@@ -244,4 +247,3 @@ expensive with table size, only with the number of *sources* per member.
 ## AI-usage note (≤150 words)
 
 I have used AI to help with task breakdown after I have provided a detailed plan from stage 1 discussion. I have used AI tools for guidance on backend implementation, extensive frontend development and deployment of the website. I have also worked with AI for architecture review suggestions.
-
