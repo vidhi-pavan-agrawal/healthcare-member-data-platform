@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     # enabled. Set to false to require X-Admin-Key again (and consider also
     # disabling docs_url/redoc_url in main.py) for a non-demo deployment.
     admin_auth_required: bool = False
+    # Keys the opaque client_ref sent to vendors (HMAC). Falls back to
+    # admin_api_key so existing deployments keep stable refs without a new
+    # env var; set EXPORT_REF_SECRET explicitly and never rotate it casually,
+    # or previously exported client_refs stop matching.
+    export_ref_secret: str = ""
 
 
 settings = Settings()

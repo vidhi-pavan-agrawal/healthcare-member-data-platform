@@ -255,6 +255,22 @@ which field values were copied onto the survivor during the merge — that
 history is visible in `/v1/members/{member_key}/merge-history` but isn't
 automatically undone. Documented tradeoff, not a bug.
 
+## Lumenfield bulk-SMS export
+
+`POST /v1/exports/lumenfield-sms?batch_id=<id>[&format=csv|json][&suppress_days=7][&dry_run=true]` (tenant Bearer key required; the demo-mode admin bypass does not apply because the file contains phone numbers). `GET /v1/exports` lists runs; `GET /v1/exports/lookup/{client_ref}` maps a vendor reply back to a member.
+
+**File columns (nothing else leaves the building):** `client_ref` (opaque HMAC), `mobile_e164`, `language`, `template_code` (`ACO_REMINDER_EN`/`_ES`), `batch_id`. No names, no gaps, no clinical data, no care-team name.
+
+**Who is excluded (each counted once, first reason that applies, shown only in our manifest):** `deceased`, `do_not_contact`, `sms_opt_out`, `linked_record_restricted` (any merged or pending-duplicate record is opted out, DNC or deceased: most restrictive wins, evaluated at export time), `sms_consent_unknown` (sms flag missing: left out), `no_open_gap` (audience is members with an open CBP, GSD or BCS-E gap; internal filter, never sent), `unsupported_language` (only en/es templates exist; zh/ht/vi go to the call list), `invalid_phone`, `phone_shared_with_opted_out_member`, `phone_shared_between_eligible_members`, `recently_contacted`, `recently_exported`.
+
+**Assumptions:** `sms:false` means no texting; a number tied to any opted-out/DNC/deceased member is never texted; two eligible members on one number are both skipped (cannot tell who it reaches); the vendor contract covers English and Spanish only.
+
+**Batch identity:** `batch_id` is required and chosen by a person, never derived from a date. Same `batch_id` = same batch: re-running regenerates the same file (Lumenfield replaces that batch) and never suppresses its own recipients. A new id is a deliberate new batch; people exported under another batch within `suppress_days` are skipped.
+
+**Concurrency:** the file is built in its own read-only REPEATABLE READ snapshot with no row locks, so lookups and ingestion continue during an export. Runs store counts and a file checksum only (no PHI).
+
+**Data issue found:** 61 of 109 active members share a phone number with someone else (26 numbers), none with the same surname or birth year, so these look like placeholder or mis-keyed numbers, not households. The shared-number rule therefore removes many people; see the per-reason counts in the manifest.
+
 ## Cut list (given the 140-minute budget)
 
 - No dead-letter *re-processing* UI — rejected rows are visible and

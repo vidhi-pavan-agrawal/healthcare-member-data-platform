@@ -29,6 +29,8 @@ services:
           property: connectionString
       - key: ADMIN_API_KEY
         generateValue: true
+      - key: EXPORT_REF_SECRET
+        generateValue: true
       - key: DEFAULT_TENANT_API_KEY
         generateValue: true
       - key: DEFAULT_TENANT_SLUG

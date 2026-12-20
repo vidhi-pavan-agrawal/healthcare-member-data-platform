@@ -325,3 +325,45 @@ class IdentityMergeEvent(Base):
         Index("idx_identity_merge_tenant_survivor", "tenant_id", "survivor_member_key"),
         Index("idx_identity_merge_tenant_merged", "tenant_id", "merged_member_key"),
     )
+
+
+class ExportRun(Base):
+    """One generation of an outbound vendor file (e.g. the Lumenfield SMS
+    list). Stores counts and a file checksum, never phone numbers or names,
+    so it is safe to show in the admin view and logs."""
+
+    __tablename__ = "export_runs"
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    batch_id: Mapped[str] = mapped_column(String, nullable=False)
+    file_format: Mapped[str] = mapped_column(String, nullable=False)
+    dry_run: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    suppress_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    members_considered: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rows_exported: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    excluded_counts: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    file_sha256: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("idx_export_runs_tenant_created", "tenant_id", "created_at"),)
+
+
+class ExportRecipient(Base):
+    """Who was in a given exported file. Lets us answer "was this member
+    texted in batch X?", map a vendor reply's client_ref back to a member,
+    and suppress people already exported recently."""
+
+    __tablename__ = "export_recipients"
+    id: Mapped[uuid.UUID] = uuid_pk()
+    export_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("export_runs.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    member_key: Mapped[str] = mapped_column(String, nullable=False)
+    client_ref: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("export_run_id", "client_ref", name="uq_export_recipient_run_ref"),
+        Index("idx_export_recipients_member", "tenant_id", "member_key", "created_at"),
+        Index("idx_export_recipients_ref", "tenant_id", "client_ref"),
+    )

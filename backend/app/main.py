@@ -10,7 +10,7 @@ from starlette.requests import Request
 from app.config import settings
 from app.logging_conf import configure_logging, get_logger
 from app.metrics import PrometheusMiddleware
-from app.routers import members, ingest, admin, health
+from app.routers import members, ingest, admin, health, exports
 
 configure_logging()
 logger = get_logger("app")
@@ -104,6 +104,7 @@ app.include_router(health.router)
 app.include_router(members.router)
 app.include_router(ingest.router)
 app.include_router(admin.router)
+app.include_router(exports.router)
 
 
 @app.exception_handler(Exception)
