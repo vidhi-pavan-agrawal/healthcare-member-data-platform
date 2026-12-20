@@ -1,4 +1,8 @@
 <img width="1719" height="1044" alt="Screenshot 2026-12-19 at 5 39 51 PM" src="https://github.com/user-attachments/assets/6dd26523-9978-4fa1-9156-91b2c2d3163e" />
+<img width="1728" height="1075" alt="Screenshot 2026-12-20 at 3 03 01 PM" src="https://github.com/user-attachments/assets/3b3b0622-e99c-4424-9c08-4ffc96ab8e22" />
+<img width="1709" height="1037" alt="Screenshot 2026-12-20 at 3 02 45 PM" src="https://github.com/user-attachments/assets/b4d717e4-d504-4d94-a37f-eb101b5aec47" />
+<img width="979" height="906" alt="Screenshot 2026-12-20 at 3 03 08 PM" src="https://github.com/user-attachments/assets/5f5d8193-e785-409f-9270-f09fb8a4f48b" />
+
 
 # Coastal Bend Member Data Platform
 
