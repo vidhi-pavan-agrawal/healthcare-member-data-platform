@@ -303,12 +303,12 @@ posting the same outreach outcome twice currently creates two outcome rows.
 
 ## 8b. Two different IDs, same human — how identity resolution works
 
-Here's the surprise this project uncovered: a `member_key` is supposed to
-be "one row per person," but it turned out **not** to be true. Two rows
-in the real export — `SYN-M-148539` ("Cliff" Castellano) and
-`SYN-M-140984` ("Clifford" Castellano) — are the same human, just entered
-twice with a nickname one time and the formal name the other. Same phone
-number, same birth year, same sex, same last name.
+A `member_key` identifies a source record, not necessarily a unique
+human. One person can appear under two different keys, with a nickname
+in one row and a formal name in the other. Matching phone, birth year,
+sex, and last name can provide evidence for an identity merge.
+All examples in this section are fictional and are not copied from the
+member JSON exports.
 
 **How the computer decides "these two rows are probably the same
 person"** (plain-language version): after every ingest, it groups all
@@ -327,13 +327,17 @@ Within a group that shares a phone number, it compares pairs:
   list instead of guessing.**
 - If even the phone doesn't match → ignore, unrelated people.
 
-**Worked example** (an actual pair from this export):
+**Worked example** (made-up values, not member export data):
 
 ```
-Row A: SYN-M-140984  "Clifford" Castellano  phone (216) 555-0105  born 1963  M
-Row B: SYN-M-148539  "Cliff"    Castellano  phone (216) 555-0105  born 1963  M
-                      ^^^^^ only this differs, and it's a nickname
+Row A: DEMO-001  "Robert" Example  phone PHONE-A  born YEAR-A  sex SEX-A
+Row B: DEMO-002  "Bob"    Example  phone PHONE-A  born YEAR-A  sex SEX-A
+                 ^^^ only this differs, and it's a nickname
 ```
+
+`PHONE-A`, `YEAR-A`, and `SEX-A` are explanatory placeholders, not valid
+API input values. The two fictional rows share a last name and matching
+phone, birth year, and sex; Robert/Bob illustrates nickname equivalence.
 
 The system picks one row to be the "survivor" (the one that keeps its
 `member_key` and shows up in search results) using simple, repeatable
